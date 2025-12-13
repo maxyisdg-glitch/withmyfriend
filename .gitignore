@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+backend/node_modules/
+backend-spades/node_modules/
+backend-checkers/node_modules/
+
+# Environment variables
+.env
+backend/.env
+backend-spades/.env
+backend-checkers/.env
+.env.local
+.env.production
+
+# Firebase config (à ne pas commiter avec les vraies valeurs)
+# src/firebase.config.ts
+
+# Build outputs
+dist/
+build/
+backend/dist/
+
+# Uploads
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Logs
+*.log
+npm-debug.log*
+backend/*.log
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary files
+*.tmp
+.cache/
+
+# MongoDB
+data/

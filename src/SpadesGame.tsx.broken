@@ -1,0 +1,1042 @@
+import React, { useState, useEffect } from 'react';
+import { Users, Trophy, ArrowLeft, Copy, UserPlus, Eye, Check, X, Send, MessageSquare, Play, BarChart3 } from 'lucide-react';
+import { useSpadeSounds } from './hooks/useSpadeSounds';
+import { SpadeStatistics, updatePlayerStats } from './components/SpadeStatistics';
+import { auth } from './firebase.config';
+import { 
+  createGame, 
+  joinGame, 
+  makeBid as makeBidFirebase, 
+  playCard as playCardFirebase,
+  startNextRound as startNextRoundFirebase,
+  listenToGame,
+  GameState as FirebaseGameState,
+  Card
+} from './services/spadesFirebaseService';
+import './styles/spadesAnimations.css';
+
+interface Card {
+  suit: string;
+  value: string;
+  numValue: number;
+  id: string;
+}
+
+interface Player {
+  oderId: string;
+  name: string;
+}
+
+interface Team {
+  players: string[];
+  score: number;
+  bags: number;
+}
+
+interface Trick {
+  cards: Array<{ position: string; card: Card }>;
+  winner: string;
+}
+
+interface GameState {
+  gameId: string;
+  players: {
+    north: Player | null;
+    east: Player | null;
+    south: Player | null;
+    west: Player | null;
+  };
+  teams: {
+    northSouth: Team;
+    eastWest: Team;
+  };
+  spectators: Array<{ oderId: string; name: string }>;
+  phase: string;
+  currentPlayer: string;
+  bids: Record<string, number | null>;
+  currentTrick: Array<{ position: string; card: Card }>;
+  tricks: Trick[];
+  spadeBroken: boolean;
+  roundNumber: number;
+  gameStarted: boolean;
+  gameOver: boolean;
+  winner: string | null;
+  leadSuit: string | null;
+  myHand?: Card[];
+  myPosition?: string;
+  allHands?: Record<string, Card[]>;
+}
+
+interface ChatMessage {
+  from: string;
+  message: string;
+  isSpectator: boolean;
+}
+
+interface Invitation {
+  gameId: string;
+  fromId: string;
+  fromName: string;
+  asSpectator: boolean;
+}
+
+interface SpadesGameProps {
+  onBack?: () => void;
+}
+
+const SpadesGame: React.FC<SpadesGameProps> = ({ onBack }) => {
+  const [connected, setConnected] = useState(true); // Toujours connecté avec Firestore
+  const [myUid, setMyUid] = useState<string>('');
+  const [myName, setMyName] = useState<string>('');
+  const [nameInput, setNameInput] = useState<string>('');
+  
+  const [gameState, setGameState] = useState<FirebaseGameState | null>(null);
+  const [myPosition, setMyPosition] = useState<string | null>(null);
+  const [selectedCard, setSelectedCard] = useState<string | null>(null);
+  const [bidInput, setBidInput] = useState<string>('');
+  
+  const [screen, setScreen] = useState<'register' | 'menu' | 'lobby' | 'game' | 'stats'>('register');
+  const [message, setMessage] = useState<string>('');
+  const [error, setError] = useState<string>('');
+  
+  const [gameIdInput, setGameIdInput] = useState<string>('');
+  
+  // Nouveaux états pour les animations
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [lastPlayedCard, setLastPlayedCard] = useState<string | null>(null);
+  const [trickWinAnimation, setTrickWinAnimation] = useState(false);
+  
+  // Hook pour les sons
+  const sounds = useSpadeSounds(soundEnabled);
+
+  // S'enregistrer avec Firebase Auth
+  useEffect(() => {
+    const unsubscribe = auth.onAuthStateChanged((user) => {
+      if (user) {
+        setMyUid(user.uid);
+        setMyName(user.displayName || user.email?.split('@')[0] || 'Joueur');
+        if (screen === 'register') {
+          setScreen('menu');
+        }
+      }
+    });
+    return () => unsubscribe();
+  }, [screen]);
+
+  // Écouter les changements du jeu
+  useEffect(() => {
+    if (!gameState?.gameId) return;
+    
+    const unsubscribe = listenToGame(gameState.gameId, (updatedGame) => {
+      // Détection de changements pour les sons/animations
+      if (gameState && updatedGame.phase !== gameState.phase) {
+        if (updatedGame.phase === 'playing') {
+          sounds.bid();
+        }
+      }
+      
+      // Animation carte jouée
+      if (updatedGame.currentTrick.length > (gameState?.currentTrick.length || 0)) {
+        sounds.cardPlay();
+        const lastCard = updatedGame.currentTrick[updatedGame.currentTrick.length - 1];
+        setLastPlayedCard(lastCard.card.id);
+        setTimeout(() => setLastPlayedCard(null), 500);
+      }
+      
+      setGameState(updatedGame);
+      
+      // Déterminer ma position
+      Object.entries(updatedGame.players).forEach(([pos, player]) => {
+        if (player?.uid === myUid) {
+          setMyPosition(pos);
+        }
+      });
+    });
+    
+    return () => unsubscribe();
+  }, [gameState?.gameId, myUid]);
+
+    newSocket.on('disconnect', () => {
+      setConnected(false);
+      setError('Connexion perdue');
+    });
+
+    newSocket.on('gameInvitation', (invitation: Invitation) => {
+      setPendingInvitation(invitation);
+    });
+
+    newSocket.on('playerJoined', ({ name, position, gameState: state }: any) => {
+      setMessage(`${name} a rejoint (${position})`);
+      setGameState(state);
+      setTimeout(() => setMessage(''), 3000);
+    });
+
+    newSocket.on('spectatorJoined', ({ name, spectators }: any) => {
+      setMessage(`👁️ ${name} regarde la partie`);
+      if (gameState) {
+        setGameState(prev => prev ? { ...prev, spectators } : null);
+      }
+      setTimeout(() => setMessage(''), 3000);
+    });
+
+    newSocket.on('gameStarted', (state: GameState) => {
+      setGameState(state);
+      setScreen('game');
+      setMessage('🎮 La partie commence ! Phase d\'enchères.');
+      sounds.cardShuffle(); // Son de mélange des cartes
+      setTimeout(() => setMessage(''), 3000);
+    });
+
+    newSocket.on('gameUpdate', (state: GameState) => {
+      // Détection de changement de phase pour jouer des sons
+      if (gameState && state.phase !== gameState.phase) {
+        if (state.phase === 'playing') {
+          sounds.bid();
+        }
+      }
+      
+      // Animation quand une carte est jouée
+      if (state.currentTrick.length > (gameState?.currentTrick.length || 0)) {
+        sounds.cardPlay();
+        setLastPlayedCard(state.currentTrick[state.currentTrick.length - 1].card.id);
+        setTimeout(() => setLastPlayedCard(null), 500);
+      }
+      
+      // Animation quand un pli est remporté
+      if (state.tricks.length > (gameState?.tricks.length || 0)) {
+        setTrickWinAnimation(true);
+        sounds.trickWin();
+        setTimeout(() => setTrickWinAnimation(false), 1000);
+      }
+      
+      setGameState(state);
+    });
+
+    newSocket.on('gameEnded', ({ winner, reason, message: msg }: any) => {
+      if (reason === 'abandon') {
+        setMessage(msg);
+      } else {
+        const winnerName = winner === 'northSouth' ? 'Nord-Sud' : 'Est-Ouest';
+        setMessage(`🏆 L'équipe ${winnerName} a gagné !`);
+        
+        // Son de victoire ou défaite
+        const myTeam = myPosition === 'north' || myPosition === 'south' ? 'northSouth' : 'eastWest';
+        if (winner === myTeam) {
+          sounds.gameWon();
+        } else {
+          sounds.gameLost();
+        }
+        
+        // Mise à jour des statistiques
+        if (gameState && myOderId) {
+          const won = winner === myTeam;
+          const myBids = gameState.bids[myPosition || ''] || 0;
+          updatePlayerStats(myOderId, myName, {
+            won,
+            score: winner === 'northSouth' ? gameState.teams.northSouth.score : gameState.teams.eastWest.score,
+            bids: myBids,
+            successfulBids: won ? myBids : 0,
+            bags: winner === 'northSouth' ? gameState.teams.northSouth.bags : gameState.teams.eastWest.bags,
+          });
+        }
+      }
+    });
+
+    newSocket.on('playerLeft', ({ name }: any) => {
+      setMessage(`${name} a quitté la partie`);
+      sounds.error();
+    });
+
+    newSocket.on('chatMessage', (msg: ChatMessage) => {
+      setChatMessages(prev => [...prev, msg]);
+      sounds.chat();
+    });
+
+    setSocket(newSocket);
+
+    return () => {
+      newSocket.close();
+    };
+  }, []);
+
+  const register = () => {
+    if (!nameInput.trim()) {
+      setError('Entrez votre nom');
+      return;
+    }
+    socket?.emit('register', nameInput.trim(), (response: any) => {
+      if (response.success) {
+        setMyName(response.name);
+        setMyOderId(response.oderId);
+        setScreen('menu');
+        setMessage(`Bienvenue ${response.name} ! Votre ID: ${response.oderId}`);
+      }
+    });
+  };
+
+  const createGame = () => {
+    socket?.emit('createGame', (response: any) => {
+      if (response.success) {
+        setGameState(response.gameState);
+        setMyPosition(response.position);
+        setScreen('lobby');
+        setMessage(`Partie créée ! Code: ${response.gameId}`);
+      } else {
+        setError(response.error);
+      }
+    });
+  };
+
+  const joinGame = (gameId: string, asSpectator: boolean = false) => {
+    socket?.emit('joinGame', { gameId, asSpectator }, (response: any) => {
+      if (response.success) {
+        setGameState(response.gameState);
+        if (response.role === 'player') {
+          setMyPosition(response.position);
+          setIsSpectator(false);
+        } else {
+          setIsSpectator(true);
+        }
+        if (response.gameState.gameStarted) {
+          setScreen('game');
+        } else {
+          setScreen('lobby');
+        }
+      } else {
+        setError(response.error);
+      }
+    });
+  };
+
+  const searchUser = () => {
+    if (!inviteInput.trim()) return;
+    socket?.emit('searchUser', inviteInput.trim(), (response: any) => {
+      setSearchResult(response);
+      if (!response.found) {
+        setError('Utilisateur non trouvé');
+        setTimeout(() => setError(''), 3000);
+      }
+    });
+  };
+
+  const invitePlayer = (asSpectator: boolean = false) => {
+    if (!gameState || !searchResult?.found) return;
+    const event = asSpectator ? 'inviteSpectator' : 'invitePlayer';
+    socket?.emit(event, { oderId: inviteInput.trim(), gameId: gameState.gameId }, (response: any) => {
+      if (response.success) {
+        setMessage(`✅ Invitation envoyée !`);
+        setInviteInput('');
+        setSearchResult(null);
+        setTimeout(() => setMessage(''), 3000);
+      } else {
+        setError(response.error);
+      }
+    });
+  };
+
+  const respondToInvitation = (accept: boolean) => {
+    if (!pendingInvitation) return;
+    if (accept) {
+      joinGame(pendingInvitation.gameId, pendingInvitation.asSpectator);
+    }
+    setPendingInvitation(null);
+  };
+
+  const makeBid = () => {
+    const bid = parseInt(bidInput);
+    if (isNaN(bid) || bid < 0 || bid > 13) {
+      setError('Enchère invalide (0-13)');
+      setTimeout(() => setError(''), 2000);
+      return;
+    }
+
+    socket?.emit('makeBid', { bid }, (response: any) => {
+      if (response.success) {
+        setBidInput('');
+        setMessage('Enchère enregistrée');
+        setTimeout(() => setMessage(''), 2000);
+      } else {
+        setError(response.error);
+        setTimeout(() => setError(''), 2000);
+      }
+    });
+  };
+
+  const playCard = (cardId: string) => {
+    if (!gameState || gameState.phase !== 'playing') return;
+    if (gameState.currentPlayer !== myPosition) {
+      setError("Ce n'est pas votre tour");
+      sounds.error();
+      setTimeout(() => setError(''), 2000);
+      return;
+    }
+
+    socket?.emit('playCard', { cardId }, (response: any) => {
+      if (response.success) {
+        setSelectedCard(null);
+        sounds.cardPlay();
+      } else {
+        setError(response.error);
+        sounds.error();
+        setTimeout(() => setError(''), 2000);
+      }
+    });
+  };
+
+  const startNextRound = () => {
+    socket?.emit('startNextRound');
+  };
+
+  const startDemo = () => {
+    socket?.emit('startDemo', (response: any) => {
+      if (response.success) {
+        setDemoActive(true);
+        setMessage('🤖 Mode démo activé !');
+        setTimeout(() => setMessage(''), 3000);
+      }
+    });
+  };
+
+  const stopDemo = () => {
+    socket?.emit('stopDemo', (response: any) => {
+      if (response.success) {
+        setDemoActive(false);
+        setMessage('Mode démo désactivé');
+        setTimeout(() => setMessage(''), 3000);
+      }
+    });
+  };
+
+  const sendChat = () => {
+    if (!chatInput.trim()) return;
+    socket?.emit('chatMessage', chatInput.trim());
+    setChatInput('');
+  };
+
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setMessage('📋 Copié !');
+    setTimeout(() => setMessage(''), 2000);
+  };
+
+  const getCardColor = (suit: string) => {
+    return suit === '♥' || suit === '♦' ? 'text-red-600' : 'text-gray-900';
+  };
+
+  const getSuitEmoji = (suit: string) => {
+    const map: Record<string, string> = {
+      '♠': '♠️',
+      '♥': '♥️',
+      '♦': '♦️',
+      '♣': '♣️'
+    };
+    return map[suit] || suit;
+  };
+
+  const CardComponent: React.FC<{ card: Card; onClick?: () => void; small?: boolean }> = ({ card, onClick, small = false }) => {
+    const isClickable = onClick !== undefined;
+    const size = small ? 'w-12 h-16 text-xs' : 'w-16 h-24 text-sm';
+    
+    return (
+      <div
+        onClick={onClick}
+        className={`${size} bg-white rounded-lg border-2 border-gray-300 shadow-md flex flex-col items-center justify-center ${
+          isClickable ? 'cursor-pointer hover:scale-105 hover:shadow-lg' : ''
+        } ${selectedCard === card.id ? 'ring-4 ring-blue-500' : ''} transition-all`}
+      >
+        <div className={`font-bold ${small ? 'text-lg' : 'text-2xl'} ${getCardColor(card.suit)}`}>
+          {card.value}
+        </div>
+        <div className={`${small ? 'text-xl' : 'text-3xl'}`}>
+          {getSuitEmoji(card.suit)}
+        </div>
+      </div>
+    );
+  };
+
+  // Écran d'enregistrement
+  if (screen === 'register') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-green-900 to-green-950 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full">
+          {onBack && (
+            <button onClick={onBack} className="flex items-center gap-2 text-gray-600 hover:text-gray-800 mb-4">
+              <ArrowLeft className="w-5 h-5" /> Retour
+            </button>
+          )}
+          
+          <div className="text-center mb-6">
+            <div className="text-6xl mb-4">🂡</div>
+            <h1 className="text-3xl font-bold text-gray-800 mb-2">Jeu de Pique</h1>
+            <p className="text-gray-600">4 joueurs • 2 équipes • Multijoueur</p>
+          </div>
+          
+          <input
+            type="text"
+            value={nameInput}
+            onChange={(e) => setNameInput(e.target.value)}
+            placeholder="Entrez votre pseudo"
+            className="w-full px-4 py-3 border-2 border-gray-300 rounded-xl mb-4 focus:border-green-500 focus:outline-none"
+            onKeyPress={(e) => e.key === 'Enter' && register()}
+          />
+          
+          <button
+            onClick={register}
+            disabled={!connected}
+            className="w-full bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 text-white font-bold py-3 px-6 rounded-xl transition-all disabled:opacity-50"
+          >
+            {connected ? 'Commencer' : 'Connexion...'}
+          </button>
+          
+          {error && <p className="text-red-500 text-center mt-4 text-sm">{error}</p>}
+        </div>
+
+        {pendingInvitation && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-2xl p-6 max-w-sm w-full">
+              <h3 className="text-xl font-bold mb-4">📨 Invitation reçue !</h3>
+              <p className="mb-4">
+                <strong>{pendingInvitation.fromName}</strong> vous invite à 
+                {pendingInvitation.asSpectator ? ' regarder' : ' jouer'} une partie de Pique.
+              </p>
+              <div className="flex gap-3">
+                <button
+                  onClick={() => respondToInvitation(true)}
+                  className="flex-1 bg-green-500 hover:bg-green-600 text-white py-2 rounded-lg flex items-center justify-center gap-2"
+                >
+                  <Check className="w-5 h-5" /> Accepter
+                </button>
+                <button
+                  onClick={() => respondToInvitation(false)}
+                  className="flex-1 bg-red-500 hover:bg-red-600 text-white py-2 rounded-lg flex items-center justify-center gap-2"
+                >
+                  <X className="w-5 h-5" /> Refuser
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Menu principal
+  if (screen === 'menu') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-green-900 to-green-950 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full">
+          <div className="text-center mb-6">
+            <h1 className="text-2xl font-bold text-gray-800">Bonjour, {myName} ! 👋</h1>
+            <div className="flex items-center justify-center gap-2 mt-3 bg-green-50 p-3 rounded-lg">
+              <span className="text-sm text-gray-600">Votre ID:</span>
+              <code className="bg-white px-3 py-1 rounded font-mono text-green-600 font-bold">{myOderId}</code>
+              <button onClick={() => copyToClipboard(myOderId)} className="text-green-600 hover:text-green-700">
+                <Copy className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-gray-500 mt-2">Partagez cet ID pour être invité</p>
+          </div>
+
+          <div className="space-y-3">
+            <button
+              onClick={createGame}
+              className="w-full bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 text-white font-bold py-4 px-6 rounded-xl transition-all flex items-center justify-center gap-3 button-bounce"
+            >
+              <Trophy className="w-6 h-6" />
+              Créer une nouvelle partie
+            </button>
+
+            <button
+              onClick={() => setScreen('stats')}
+              className="w-full bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white font-bold py-4 px-6 rounded-xl transition-all flex items-center justify-center gap-3 button-bounce"
+            >
+              <BarChart3 className="w-6 h-6" />
+              Mes Statistiques
+            </button>
+
+            <div className="border-t pt-3">
+              <p className="text-sm text-gray-600 mb-2">Rejoindre une partie existante:</p>
+              <input
+                type="text"
+                value={inviteInput}
+                onChange={(e) => setInviteInput(e.target.value.toUpperCase())}
+                placeholder="Code partie (ex: SABC123)"
+                className="w-full px-4 py-3 border-2 border-gray-300 rounded-xl focus:border-green-500 focus:outline-none font-mono text-center text-lg mb-2"
+              />
+            </div>
+
+            <button
+              onClick={() => joinGame(inviteInput)}
+              disabled={!inviteInput}
+              className="w-full bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white font-bold py-3 px-6 rounded-xl transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              <Users className="w-5 h-5" />
+              Rejoindre comme joueur
+            </button>
+
+            <button
+              onClick={() => joinGame(inviteInput, true)}
+              disabled={!inviteInput}
+              className="w-full bg-gradient-to-r from-purple-500 to-purple-600 hover:from-purple-600 hover:to-purple-700 text-white font-bold py-3 px-6 rounded-xl transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              <Eye className="w-5 h-5" />
+              Rejoindre comme spectateur
+            </button>
+          </div>
+
+          {message && <p className="text-green-600 text-center mt-4 text-sm">{message}</p>}
+          {error && <p className="text-red-500 text-center mt-4 text-sm shake-error">{error}</p>}
+
+          {onBack && (
+            <button onClick={onBack} className="w-full mt-6 text-gray-500 hover:text-gray-700 text-sm">
+              ← Retour aux jeux
+            </button>
+          )}
+        </div>
+
+        {pendingInvitation && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-2xl p-6 max-w-sm w-full fade-in">
+              <h3 className="text-xl font-bold mb-4">📨 Invitation reçue !</h3>
+              <p className="mb-4">
+                <strong>{pendingInvitation.fromName}</strong> vous invite à 
+                {pendingInvitation.asSpectator ? ' regarder' : ' jouer'} une partie.
+              </p>
+              <div className="flex gap-3">
+                <button
+                  onClick={() => respondToInvitation(true)}
+                  className="flex-1 bg-green-500 hover:bg-green-600 text-white py-2 rounded-lg flex items-center justify-center gap-2"
+                >
+                  <Check className="w-5 h-5" /> Accepter
+                </button>
+                <button
+                  onClick={() => respondToInvitation(false)}
+                  className="flex-1 bg-red-500 hover:bg-red-600 text-white py-2 rounded-lg flex items-center justify-center gap-2"
+                >
+                  <X className="w-5 h-5" /> Refuser
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Écran des statistiques
+  if (screen === 'stats') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-green-900 to-green-950 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+          <div className="flex items-center justify-between mb-6">
+            <h2 className="text-3xl font-bold text-gray-800">📊 Statistiques</h2>
+            <button
+              onClick={() => setScreen('menu')}
+              className="bg-gray-200 hover:bg-gray-300 text-gray-700 px-4 py-2 rounded-lg flex items-center gap-2"
+            >
+              <ArrowLeft className="w-5 h-5" /> Retour
+            </button>
+          </div>
+          
+          <SpadeStatistics userId={myOderId} displayName={myName} />
+          
+          <div className="mt-6 flex items-center justify-between p-4 bg-gray-50 rounded-lg">
+            <span className="text-gray-700">Sons activés</span>
+            <button
+              onClick={() => setSoundEnabled(!soundEnabled)}
+              className={`px-6 py-2 rounded-lg font-semibold transition-all ${
+                soundEnabled
+                  ? 'bg-green-500 text-white hover:bg-green-600'
+                  : 'bg-gray-300 text-gray-700 hover:bg-gray-400'
+              }`}
+            >
+              {soundEnabled ? '🔊 ON' : '🔇 OFF'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Lobby
+  if (screen === 'lobby' && gameState) {
+    const positions = ['north', 'east', 'south', 'west'];
+    const positionLabels: Record<string, string> = {
+      north: '🔼 Nord',
+      east: '▶️ Est',
+      south: '🔽 Sud',
+      west: '◀️ Ouest'
+    };
+
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-green-900 to-green-950 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-2xl w-full">
+          <h2 className="text-2xl font-bold text-center mb-6">🎮 Salle d'attente</h2>
+          
+          <div className="bg-gradient-to-r from-green-50 to-emerald-50 border-2 border-green-200 rounded-xl p-4 mb-6 text-center">
+            <p className="text-sm text-gray-600 mb-2">Code de la partie</p>
+            <div className="flex items-center justify-center gap-2">
+              <code className="text-3xl font-bold font-mono text-green-600">{gameState.gameId}</code>
+              <button 
+                onClick={() => copyToClipboard(gameState.gameId)}
+                className="p-2 hover:bg-green-100 rounded-lg transition-colors"
+              >
+                <Copy className="w-5 h-5 text-green-600" />
+              </button>
+            </div>
+            <p className="text-xs text-gray-500 mt-2">Il faut 4 joueurs pour commencer</p>
+          </div>
+
+          <div className="mb-6">
+            <h3 className="font-semibold text-gray-700 mb-3">Joueurs (4 requis)</h3>
+            <div className="grid grid-cols-2 gap-3">
+              {positions.map(pos => {
+                const player = gameState.players[pos as keyof typeof gameState.players];
+                const isMe = player?.oderId === myOderId;
+                const team = pos === 'north' || pos === 'south' ? 'Nord-Sud' : 'Est-Ouest';
+                const teamColor = pos === 'north' || pos === 'south' ? 'bg-blue-50 border-blue-200' : 'bg-red-50 border-red-200';
+                
+                return (
+                  <div key={pos} className={`p-3 rounded-xl border-2 ${teamColor}`}>
+                    <div className="font-semibold text-sm text-gray-600 mb-1">
+                      {positionLabels[pos]} ({team})
+                    </div>
+                    <div className="font-medium">
+                      {player ? (
+                        <span>
+                          {player.name}
+                          {isMe && <span className="ml-2 text-xs bg-green-200 px-2 py-1 rounded">Vous</span>}
+                        </span>
+                      ) : (
+                        <span className="text-gray-400">⏳ En attente...</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {!isSpectator && Object.values(gameState.players).some(p => p === null) && (
+            <div className="mb-6 bg-blue-50 border-2 border-blue-200 rounded-xl p-4">
+              <h3 className="font-semibold text-gray-700 mb-3 flex items-center gap-2">
+                <UserPlus className="w-5 h-5" />
+                Inviter un joueur par ID
+              </h3>
+              <div className="flex gap-2 mb-3">
+                <input
+                  type="text"
+                  value={inviteInput}
+                  onChange={(e) => {
+                    setInviteInput(e.target.value.toUpperCase());
+                    setSearchResult(null);
+                  }}
+                  placeholder="ID (ex: UABC123)"
+                  className="flex-1 px-3 py-2 border-2 border-gray-300 rounded-lg font-mono focus:border-blue-500 focus:outline-none"
+                />
+                <button
+                  onClick={searchUser}
+                  className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors"
+                >
+                  🔍
+                </button>
+              </div>
+              
+              {searchResult?.found && (
+                <div className="p-3 bg-green-50 border border-green-200 rounded-lg">
+                  <p className="text-green-700 mb-2">✅ Utilisateur: <strong>{searchResult.name}</strong></p>
+                  <button
+                    onClick={() => invitePlayer(false)}
+                    className="w-full px-3 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 text-sm flex items-center justify-center gap-1"
+                  >
+                    <Users className="w-4 h-4" /> Inviter à jouer
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {gameState.spectators.length > 0 && (
+            <div className="mb-6">
+              <h3 className="font-semibold text-gray-700 mb-2 flex items-center gap-2">
+                <Eye className="w-5 h-5" />
+                Spectateurs ({gameState.spectators.length})
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {gameState.spectators.map((s, i) => (
+                  <span key={i} className="px-3 py-1 bg-purple-100 text-purple-700 rounded-full text-sm">
+                    {s.name}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {message && <p className="text-green-600 text-center mb-4 text-sm">{message}</p>}
+          {error && <p className="text-red-500 text-center mb-4 text-sm">{error}</p>}
+
+          <button
+            onClick={() => {
+              socket?.emit('leaveGame');
+              setGameState(null);
+              setScreen('menu');
+            }}
+            className="w-full text-gray-500 hover:text-gray-700 py-2"
+          >
+            ← Quitter la salle
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Jeu en cours
+  if (screen === 'game' && gameState) {
+    // const myTeam = myPosition === 'north' || myPosition === 'south' ? 'northSouth' : 'eastWest';
+    // const opponentTeam = myTeam === 'northSouth' ? 'eastWest' : 'northSouth';
+
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-green-900 to-green-950 p-2 md:p-4 lg:p-8">
+        <div className="max-w-7xl mx-auto">
+          <div className="flex items-center justify-between mb-3">
+            <button
+              onClick={() => {
+                socket?.emit('leaveGame');
+                setGameState(null);
+                setScreen('menu');
+                if (onBack) onBack();
+              }}
+              className="flex items-center gap-2 text-white hover:text-green-200 text-sm"
+            >
+              <ArrowLeft className="w-4 h-4" /> Quitter
+            </button>
+            <div className="text-white text-xs md:text-sm">
+              <code className="bg-white/20 px-2 py-1 rounded">{gameState.gameId}</code>
+            </div>
+            <button
+              onClick={() => setShowChat(!showChat)}
+              className="flex items-center gap-2 text-white hover:text-green-200 relative"
+            >
+              <MessageSquare className="w-5 h-5" />
+              {chatMessages.length > 0 && (
+                <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs px-1.5 rounded-full">{chatMessages.length}</span>
+              )}
+            </button>
+          </div>
+
+          {/* Scores */}
+          <div className="bg-white/10 backdrop-blur rounded-xl p-3 md:p-4 mb-3 flex justify-between items-center text-white relative">
+            <div className={`text-center flex-1 p-2 rounded-lg transition-all ${
+              (myPosition === 'north' || myPosition === 'south') ? 'team-active' : ''
+            }`}>
+              <div className="text-xs opacity-70">Nord-Sud</div>
+              <div className="text-2xl font-bold">{gameState.teams.northSouth.score}</div>
+              <div className="text-xs">Sacs: {gameState.teams.northSouth.bags}</div>
+            </div>
+            <div className="text-center flex-1">
+              <div className="text-xs opacity-70">Manche {gameState.roundNumber}</div>
+              <div className="text-lg font-bold">{gameState.phase === 'bidding' ? '📢 Enchères' : gameState.phase === 'playing' ? '🎴 En jeu' : '📊'}</div>
+            </div>
+            <div className={`text-center flex-1 p-2 rounded-lg transition-all ${
+              (myPosition === 'east' || myPosition === 'west') ? 'team-active' : ''
+            }`}>
+              <div className="text-xs opacity-70">Est-Ouest</div>
+              <div className="text-2xl font-bold">{gameState.teams.eastWest.score}</div>
+              <div className="text-xs">Sacs: {gameState.teams.eastWest.bags}</div>
+            </div>
+          </div>
+
+          {/* Bouton Mode Démo */}
+          {!isSpectator && (
+            <div className="mb-3">
+              {!demoActive ? (
+                <button
+                  onClick={startDemo}
+                  className="w-full px-4 py-2 bg-gradient-to-r from-purple-500 to-pink-500 text-white rounded-lg hover:from-purple-600 hover:to-pink-600 font-bold flex items-center justify-center gap-2"
+                >
+                  🤖 Lancer démo (apprendre les règles)
+                </button>
+              ) : (
+                <button
+                  onClick={stopDemo}
+                  className="w-full px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 font-bold flex items-center justify-center gap-2"
+                >
+                  ⏹️ Arrêter la démo
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Phase d'enchères */}
+          {gameState.phase === 'bidding' && !isSpectator && myPosition && gameState.bids[myPosition] === null && (
+            <div className="bg-yellow-100 border-2 border-yellow-400 rounded-xl p-4 mb-4">
+              <h3 className="font-bold text-gray-800 mb-2">Votre enchère (combien de plis pensez-vous gagner ?)</h3>
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min="0"
+                  max="13"
+                  value={bidInput}
+                  onChange={(e) => setBidInput(e.target.value)}
+                  placeholder="0-13"
+                  className="flex-1 px-4 py-2 border-2 border-gray-300 rounded-lg text-center text-xl font-bold"
+                />
+                <button
+                  onClick={makeBid}
+                  className="px-6 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 font-bold"
+                >
+                  Enchérir
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Enchères en cours */}
+          {gameState.phase === 'bidding' && (
+            <div className="bg-white/10 backdrop-blur rounded-xl p-4 mb-4">
+              <h3 className="text-white font-bold mb-2">Enchères:</h3>
+              <div className="grid grid-cols-4 gap-2">
+                {['north', 'east', 'south', 'west'].map(pos => {
+                  const player = gameState.players[pos as keyof typeof gameState.players];
+                  const bid = gameState.bids[pos];
+                  return (
+                    <div key={pos} className="bg-white/20 rounded-lg p-2 text-center text-white">
+                      <div className="text-xs">{player?.name}</div>
+                      <div className="text-xl font-bold">{bid !== null ? bid : '?'}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Pli en cours */}
+          {gameState.phase === 'playing' && gameState.currentTrick.length > 0 && (
+            <div className={`bg-white/10 backdrop-blur rounded-xl p-4 mb-4 ${trickWinAnimation ? 'trick-win' : ''}`}>
+              <h3 className="text-white font-bold mb-2">Pli en cours:</h3>
+              <div className="flex justify-center gap-2 flex-wrap">
+                {gameState.currentTrick.map((play, i) => (
+                  <div key={i} className={`text-center ${lastPlayedCard === play.card.id ? 'card-play' : ''}`}>
+                    <div className="text-white text-xs mb-1">{gameState.players[play.position as keyof typeof gameState.players]?.name}</div>
+                    <CardComponent card={play.card} small />
+                  </div>
+                ))}
+              </div>
+              {gameState.leadSuit && (
+                <p className="text-white text-center mt-2 text-sm">
+                  Couleur demandée: {getSuitEmoji(gameState.leadSuit)} • {gameState.spadeBroken ? '♠️ cassé' : '♠️ non cassé'}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Main du joueur */}
+          {!isSpectator && myPosition && gameState.myHand && gameState.phase === 'playing' && (
+            <div className="bg-white/10 backdrop-blur rounded-xl p-4">
+              <div className="flex justify-between items-center mb-3">
+                <h3 className="text-white font-bold">Votre main ({gameState.myHand.length} cartes)</h3>
+                <div className="text-white text-sm">
+                  {gameState.currentPlayer === myPosition ? (
+                    <span className="bg-green-500 px-3 py-1 rounded-full">🎯 Votre tour</span>
+                  ) : (
+                    <span className="bg-gray-500 px-3 py-1 rounded-full">En attente...</span>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2">
+                {gameState.myHand.map(card => (
+                  <div
+                    key={card.id}
+                    className={`cursor-pointer transition-all hover:scale-105 ${
+                      selectedCard === card.id ? 'scale-110' : ''
+                    } ${gameState.currentPlayer === myPosition ? 'card-selectable' : ''}`}
+                  >
+                    <CardComponent
+                      key={card.id}
+                      card={card}
+                      onClick={() => playCard(card.id)}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Fin de manche */}
+          {gameState.phase === 'roundEnd' && !isSpectator && (
+            <div className="bg-blue-100 border-2 border-blue-400 rounded-xl p-4 text-center">
+              <h3 className="font-bold text-gray-800 mb-2">Manche terminée !</h3>
+              <button
+                onClick={startNextRound}
+                className="px-6 py-3 bg-blue-500 text-white rounded-lg hover:bg-blue-600 font-bold"
+              >
+                <Play className="w-5 h-5 inline mr-2" />
+                Manche suivante
+              </button>
+            </div>
+          )}
+
+          {(message || error) && (
+            <div className={`mt-3 text-center p-2 md:p-3 rounded-xl font-bold text-sm md:text-base ${
+              error ? 'bg-red-500' : gameState.gameOver ? 'bg-yellow-500' : 'bg-blue-500'
+            } text-white`}>
+              {error || message}
+            </div>
+          )}
+
+          {gameState.gameOver && (
+            <button
+              onClick={() => {
+                socket?.emit('leaveGame');
+                setGameState(null);
+                setMyPosition(null);
+                setScreen('menu');
+              }}
+              className="mt-4 w-full bg-white hover:bg-gray-100 text-gray-800 font-bold py-3 rounded-xl"
+            >
+              Nouvelle partie
+            </button>
+          )}
+        </div>
+
+        {/* Chat panel */}
+        {showChat && (
+          <div className="fixed bottom-4 right-4 w-72 md:w-80 bg-white rounded-xl shadow-2xl overflow-hidden z-50 fade-in">
+            <div className="bg-green-600 text-white p-3 flex justify-between items-center">
+              <span className="font-bold">💬 Chat</span>
+              <button onClick={() => setShowChat(false)}><X className="w-5 h-5" /></button>
+            </div>
+            <div className="h-48 md:h-64 overflow-y-auto p-3 space-y-2 bg-gray-50">
+              {chatMessages.length === 0 ? (
+                <p className="text-gray-400 text-sm text-center mt-10">Aucun message</p>
+              ) : (
+                chatMessages.map((msg, i) => (
+                  <div key={i} className={`text-sm chat-message-enter ${msg.isSpectator ? 'text-purple-600' : 'text-gray-800'}`}>
+                    <strong>{msg.from}:</strong> {msg.message}
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="p-3 border-t bg-white flex gap-2">
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Message..."
+                className="flex-1 px-3 py-2 border rounded-lg text-sm focus:outline-none focus:border-green-500"
+                onKeyPress={(e) => e.key === 'Enter' && sendChat()}
+              />
+              <button onClick={sendChat} className="p-2 bg-green-500 text-white rounded-lg hover:bg-green-600">
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return null;
+};
+
+export default SpadesGame;

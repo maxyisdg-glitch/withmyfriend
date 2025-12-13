@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Test Firebase</title>
+</head>
+<body>
+    <h1>Test de connexion</h1>
+    <div id="status">Chargement...</div>
+    
+    <script type="module">
+        import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
+        import { getAuth } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
+        
+        const firebaseConfig = {
+            apiKey: "AIzaSyAnTm7b-FeFkbV_bcRla4PfP6dTW7_5Uz4",
+            authDomain: "withmyfriend-9240c.firebaseapp.com",
+            projectId: "withmyfriend-9240c"
+        };
+        
+        try {
+            const app = initializeApp(firebaseConfig);
+            const auth = getAuth(app);
+            document.getElementById('status').textContent = '✅ Firebase connecté !';
+            console.log('Firebase OK');
+        } catch (error) {
+            document.getElementById('status').textContent = '❌ Erreur: ' + error.message;
+            console.error('Erreur Firebase:', error);
+        }
+    </script>
+</body>
+</html>

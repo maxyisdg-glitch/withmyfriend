@@ -1,0 +1,30 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    
+    // Avatars - tout le monde peut lire, seul le propriétaire peut écrire
+    match /avatars/{userId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+    
+    // Événements - tout le monde peut lire, seul l'auteur authentifié peut écrire
+    match /events/{eventId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+    
+    // Groupes - tout le monde peut lire, seul l'auteur authentifié peut écrire
+    match /groups/{groupId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+    
+    // Posts - tout le monde peut lire, seul l'auteur authentifié peut écrire
+    match /posts/{postId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+  }
+}

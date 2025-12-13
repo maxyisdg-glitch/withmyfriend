@@ -1,0 +1,71 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Fonctions helper
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+    
+    // Users collection
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && (isOwner(userId) || isOwner(resource.data.uid));
+      allow delete: if isSignedIn() && isOwner(userId);
+    }
+    
+    // Events collection
+    match /events/{eventId} {
+      allow read: if true; // Public reading
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && (isOwner(resource.data.creator) || request.auth.uid in resource.data.participants);
+      allow delete: if isSignedIn() && isOwner(resource.data.creator);
+    }
+    
+    // Groups collection
+    match /groups/{groupId} {
+      allow read: if true; // Public reading
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && (isOwner(resource.data.creator) || request.auth.uid in resource.data.members);
+      allow delete: if isSignedIn() && isOwner(resource.data.creator);
+    }
+    
+    // Posts collection
+    match /posts/{postId} {
+      allow read: if true; // Public reading
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && isOwner(resource.data.author);
+      allow delete: if isSignedIn() && isOwner(resource.data.author);
+    }
+    
+    // Messages collection
+    match /messages/{messageId} {
+      allow read: if isSignedIn() && (isOwner(resource.data.from) || isOwner(resource.data.to));
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && isOwner(resource.data.from);
+      allow delete: if isSignedIn() && (isOwner(resource.data.from) || isOwner(resource.data.to));
+    }
+    
+    // Spades game statistics
+    match /spadesStats/{statId} {
+      allow read: if true; // Public leaderboard
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && isOwner(resource.data.uid);
+      allow delete: if isSignedIn() && isOwner(resource.data.uid);
+    }
+    
+    // Spades games (real-time multiplayer)
+    match /spadesGames/{gameId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+      allow update: if isSignedIn();
+      allow delete: if isSignedIn() && isOwner(resource.data.createdBy);
+    }
+  }
+}
